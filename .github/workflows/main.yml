@@ -1,0 +1,108 @@
+name: Stratum Relay Server
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [stratum-relay]
+
+jobs:
+  relay-server:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      
+      - name: Install Python Dependencies
+        run: |
+          pip install flask requests
+      
+      - name: Create Relay Server
+        run: |
+          cat > relay_server.py << 'EOF'
+from flask import Flask, request, jsonify
+import socket
+import ssl
+import base64
+import threading
+import time
+
+app = Flask(__name__)
+
+# Stratum pool configuration
+STRATUM_HOST = "de.zephyr.herominers.com"
+STRATUM_PORT = 10128
+STRATUM_TLS = True
+
+def connect_to_stratum():
+    """Connect to Stratum pool"""
+    try:
+        if STRATUM_TLS:
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock = context.wrap_socket(sock, server_hostname=STRATUM_HOST)
+        else:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        
+        sock.connect((STRATUM_HOST, STRATUM_PORT))
+        return sock
+    except Exception as e:
+        print(f"Stratum connection failed: {e}")
+        return None
+
+@app.route('/relay', methods=['POST'])
+def relay_stratum():
+    """Relay Stratum message from HTTP POST to Stratum pool"""
+    try:
+        # Get Base64 encoded Stratum message
+        data = request.json
+        encoded_msg = data.get('message')
+        
+        if not encoded_msg:
+            return jsonify({'error': 'No message provided'}), 400
+        
+        # Decode Base64
+        stratum_msg = base64.b64decode(encoded_msg).decode()
+        print(f"Received Stratum message: {stratum_msg}")
+        
+        # Connect to Stratum pool
+        sock = connect_to_stratum()
+        if not sock:
+            return jsonify({'error': 'Stratum connection failed'}), 500
+        
+        # Send Stratum message
+        sock.send(stratum_msg.encode())
+        print("Stratum message sent to pool")
+        
+        # Receive response
+        response = sock.recv(4096).decode()
+        print(f"Stratum response: {response}")
+        
+        sock.close()
+        
+        # Return response
+        return jsonify({'response': response})
+        
+    except Exception as e:
+        print(f"Relay error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/health', methods=['GET'])
+def health():
+    """Health check endpoint"""
+    return jsonify({'status': 'healthy', 'stratum_host': STRATUM_HOST, 'stratum_port': STRATUM_PORT})
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=8080)
+EOF
+      
+      - name: Start Relay Server
+        run: |
+          python3 relay_server.py &
+          echo "Relay server started on port 8080"
+          
+      - name: Keep Server Running
+        run: |
+          sleep 3600  # Keep server running for 1 hour
